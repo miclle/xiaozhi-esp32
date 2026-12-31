@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 using esp_err_t = int;
@@ -94,10 +95,12 @@ int cdc_acm_host_set_control_line_state(void*, bool dtr, bool rts) {
     assert(!dtr && !rts);
     return 0;
 }
+static void CheckViewDuringWrite();
 int cdc_acm_host_data_tx_blocking(void*, const uint8_t* data, size_t n, int) {
     assert(n && data[0] == 0x7e && data[n - 1] == 0x7e);
     assert(std::string(reinterpret_cast<const char*>(data), n).find("device.negotiate") !=
            std::string::npos);
+    CheckViewDuringWrite();
     ++frames;
     return 0;
 }
@@ -139,6 +142,14 @@ struct McpServer {
 };
 
 #include "peripheral_usb.cc"
+
+static void CheckViewDuringWrite() {
+    std::thread reader([] {
+        std::unique_lock lock(view, std::try_to_lock);
+        assert(lock.owns_lock());
+    });
+    reader.join();
+}
 
 int main() {
     Worker(nullptr);

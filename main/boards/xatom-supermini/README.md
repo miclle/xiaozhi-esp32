@@ -6,9 +6,9 @@
 
 ## 通用外设协议第二阶段
 
-本版接入只读发现，保留唤醒、对话、音频、顶盖按键和配网。旧的 XTank 点动、停车、诊断工具及局域网诊断服务已退出运行路径。旧串口与点动源码仅在 `scripts/tests/fixtures/xatom-legacy/` 用于历史回归。
+本版接入只读发现，保留唤醒、对话、音频、顶盖按键和配网。旧的 xtank 点动、停车、诊断工具及局域网诊断服务已退出运行路径。旧串口与点动源码仅在 `scripts/tests/fixtures/xatom-legacy/` 用于历史回归。
 
-板型构建取得 cJSON 依赖后，在小智仓库根目录运行离线测试，确认各组都执行。跨仓库测试由 XTank 的 `firmware/chassis-controller/tests/run-peripheral.sh` 驱动。
+板型构建取得 cJSON 依赖后，在小智仓库根目录运行离线测试，确认各组都执行。跨仓库测试由 xtank 的 `firmware/chassis-controller/tests/run-peripheral.sh` 驱动。
 
 ```sh
 python3 -B -m unittest -v scripts.tests.test_peripheral_discovery scripts.tests.test_xatom_status
@@ -60,4 +60,26 @@ python scripts/build.py xatom-supermini --name xatom-supermini --language zh-CN 
 | `invoke`、`execute_sequence` | 拒绝写入和动作，不入队、不发帧 |
 | `stop` | 本版没有运动任务或停车权限，返回未发送和停稳未知 |
 
-XTank 联调只配合 `make nfc-readonly` 构建，物理断开电机动力。先分别复核两端，再接车顶。可问「接的是什么设备」「可以读哪些数据」「左右履带目标是多少」「底盘停稳了吗」。对照网页和传感器记录核实回答，未得到有效反馈时不得用目标为零代替停稳。不要将语音停车当成紧急制动。
+xtank 联调只配合 `make nfc-readonly` 构建，物理断开电机动力。先分别复核两端，再接车顶。可问「接的是什么设备」「可以读哪些数据」「左右履带目标是多少」「底盘停稳了吗」。对照网页和传感器记录核实回答，未得到有效反馈时不得用目标为零代替停稳。不要将语音停车当成紧急制动。
+
+## 临时只读采集版
+
+仅在可信的测试网络使用。正常构建不定义 `XATOM_BENCH_IPV4`。为避免复用测试编译参数，诊断镜像单独构建，不能用于发布。先按上文构建普通版，保留其应用文件并核对配置，再在小智仓库根目录运行下列命令。把示例地址替换成接收电脑当前的局域网地址。
+
+```sh
+mkdir -p build/roof-bench
+cp sdkconfig build/roof-bench/sdkconfig
+XATOM_BENCH_IPV4=192.0.2.10 idf.py -B build/roof-bench \
+  -DBOARD_NAME=xatom-supermini -DSDKCONFIG="$PWD/build/roof-bench/sdkconfig" \
+  -DSDKCONFIG_DEFAULTS='sdkconfig.defaults;build/xiaozhi-build.sdkconfig.defaults' reconfigure build
+```
+
+普通版和测试版都先读取完整状态。若本次协商返回 `readingsV1:true`，后续只读刷新使用单帧 `device.getReadings`，否则沿用 `device.getStatus`。xatom 依据外设的快照时间和样本年龄还原采样时间，传输和等待不会延长有效期。写串口期间工具可读取上一次仍有效的快照。简化读数不提供控制许可，也不增加语音工具。
+
+该版在每次启动后的前 30 分钟内，向指定电脑的用户数据报协议（UDP）端口 38742 单向发送只读诊断，未加密。电脑地址改变后应重新配置。没有接收指令的网络接口。仅配合已知测试外设使用，数据包括外设公开信息、能力、读数、启动编号、对话状态和主机统计，排除设备标识字段、分页游标、口令、语音和对话文本。测试结束后可接电脑恢复已核对的普通应用。
+
+- `sample` 约每 130 毫秒读取一次现有快照，交替抽查信息、能力和状态。没有额外串口查询。
+- `tool` 来自三个只读工具的实际回调，结果进入有限队列，由独立任务发送。对话状态在发送时采样。序号缺口、任务排队和网络延迟会影响观测，不能用来推算物理断线时刻或证明扬声器播报内容。
+- `maxRefreshMs` 统计两次刷新就绪之间的最长间隔，包括周期性校时和故障查询。`maxTxMs` 仅统计主机写入耗时。
+
+在 xtank 仓库运行 `firmware/chassis-controller/tests/roof_readonly.py`。接收程序只读底盘网页，不申请控制权，使用方法见 xtank 的车顶直连实测记录。

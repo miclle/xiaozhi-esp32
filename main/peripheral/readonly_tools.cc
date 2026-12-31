@@ -136,7 +136,7 @@ std::string Describe(const Discovery& client, Query query, uint64_t now, const s
             return kUnavailable;
         return Print(out.get());
     }
-    auto status = client.Status(now);
+    auto status = client.Readings(now);
     if (!status)
         return R"({"state":"rejected","error":{"code":"STALE_STATUS"}})";
     auto values = cJSON_AddObjectToObject(out.get(), "values");

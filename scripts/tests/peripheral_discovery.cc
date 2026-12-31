@@ -108,10 +108,13 @@ static void discovery() {
         for (auto& f : frames)
             client.Feed(f.data(), f.size(), 0);
     };
-    auto start = [&]() {
+    auto start = [&](bool compact = false) {
         assert(client.Start(++epoch, 0));
         id = 0;
-        reply(R"({"protocolVersion":1,"pingIntervalMs":300,"linkTimeoutMs":1500})");
+        reply(
+            compact
+                ? R"({"protocolVersion":1,"pingIntervalMs":300,"linkTimeoutMs":1500,"readingsV1":true})"
+                : R"({"protocolVersion":1,"pingIntervalMs":300,"linkTimeoutMs":1500})");
         reply(
             R"({"protocolVersion":1,"bootId":1,"capRevision":1,"name":"test","deviceId":"1","model":"m","firmwareVersion":"v"})");
         assert(client.Connected() && !client.Info());
@@ -163,6 +166,36 @@ static void discovery() {
         encode({epoch, 1, XP_EVENT}, R"({"event":"capabilities.changed","eventId":1,"bootId":1})");
     client.Feed(change[0].data(), change[0].size(), 100);
     assert(!client.Connected() && !client.Info());
+    // The compact view must never inherit control metadata, fill in missing
+    // fields or transfer readings from another boot or capability revision.
+    auto projected = [&](std::string values, unsigned revision = 1) {
+        start(true);
+        page(R"({"methods":{},"statusFields":{"f":{"type":"boolean","maxAgeMs":100}}})", "null");
+        reply(R"({"receivedAtMs":1000,"sentAtMs":1000})");
+        reply(R"({"faults":[],"lastCode":null,"lastAtMs":null})");
+        reply(
+            R"({"bootId":1,"capRevision":1,"snapshotAtMs":1000,"validForMs":120,"conditions":{},"faults":[],"values":{"f":{"valid":true,"value":true,"sampledAtMs":999}}})");
+        assert(client.Status(0) && client.RefreshReadings(false));
+        reply(R"({"bootId":1,"capRevision":)" + std::to_string(revision) +
+              R"(,"snapshotAtMs":1000,"validForMs":120,"faults":[],"values":)" + values + "}");
+    };
+    projected(R"({"f":[39,false]})");
+    assert(client.Ready() && !client.Status(0));
+    assert(cJSON_IsFalse(client.Reading("f", 60)) && !client.Reading("f", 61));
+    assert(client.Readings(119) && !client.Readings(120));
+    projected(R"({"f":null})");
+    assert(client.Ready() && !client.Reading("f", 0));
+    projected(R"({"f":[0,true]})", 2);
+    assert(!client.Connected());
+    for (const char* values : {"{}", R"({"g":[0,true]})", R"({"f":[-1,true]})",
+                               R"({"f":[1.5,true]})", R"({"f":[1001,true]})", R"({"f":[0,1]})",
+                               R"({"f":[0,true,false]})", R"({"f":[0,true],"f":[0,false]})"}) {
+        projected(values);
+        assert(!client.Connected() && !client.Readings(0));
+    }
+    projected(std::string(256, ' ') + R"({"f":[0,true]})");
+    assert(!client.Connected());
+
     start();
     Frames pending;
     client.Poll(0, save, &pending);

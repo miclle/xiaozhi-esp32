@@ -69,6 +69,7 @@ bool ReadingMatches(const cJSON* value, const cJSON* def) {
 
 void Discovery::Disconnect() {
     step_ = Step::Off;
+    supports_readings_ = request_readings_ = projected_ = false;
     info_.reset();
     caps_.reset();
     status_.reset();
@@ -93,6 +94,7 @@ bool Discovery::Start(uint64_t connection, uint64_t now) {
 bool Discovery::Refresh() {
     if (!Ready())
         return false;
+    request_readings_ = false;
     step_ = Step::Sync;
     return true;
 }
@@ -100,7 +102,16 @@ bool Discovery::Refresh() {
 bool Discovery::RefreshStatus() {
     if (!Ready())
         return false;
+    request_readings_ = false;
     step_ = Step::Status;
+    return true;
+}
+
+bool Discovery::RefreshReadings(bool sync) {
+    if (!Ready())
+        return false;
+    request_readings_ = supports_readings_;
+    step_ = sync ? Step::Sync : Step::Status;
     return true;
 }
 
@@ -161,7 +172,8 @@ void Discovery::Poll(uint64_t now, xp_write write, void* ctx) {
                 request = R"({"method":"device.getFaults"})";
                 break;
             case Step::Status:
-                request = R"({"method":"device.getStatus"})";
+                request = request_readings_ ? R"({"method":"device.getReadings"})"
+                                            : R"({"method":"device.getStatus"})";
                 break;
             default:
                 return;
@@ -200,6 +212,8 @@ void Discovery::Receive(xp_key key, const uint8_t* data, size_t length) {
     }
     if (key.type != XP_REPLY || (key.id != pending_ && key.id != ping_id_))
         return;
+    if (key.id == pending_ && step_ == Step::Status && request_readings_ && length > XP_FRAGMENT)
+        return Disconnect();
     Object root(xp_object(data, length));
     if (!Is(Get(root.get(), "state"), "completed"))
         return Disconnect();
@@ -297,6 +311,7 @@ bool Discovery::Advance(Object result) {
             if (!Positive(version) || version->valuedouble != 1 || !Positive(ping) ||
                 !Positive(link) || ping->valuedouble >= link->valuedouble)
                 return false;
+            supports_readings_ = cJSON_IsTrue(Get(r, "readingsV1"));
             ping_interval_ = ping->valuedouble;
             link_timeout_ = link->valuedouble;
             last_ack_ = last_ping_ = now_;
@@ -340,10 +355,34 @@ bool Discovery::Advance(Object result) {
             step_ = Step::Status;
             return true;
         case Step::Status: {
+            auto snapshot = Get(r, "snapshotAtMs"), values = Get(r, "values");
+            if (!Matches(r) || !xp_uint(snapshot, kTimeMax) || !Positive(Get(r, "validForMs")) ||
+                !cJSON_IsObject(values) || !Strings(Get(r, "faults")))
+                return false;
+            if (request_readings_) {
+                auto fields = Get(caps_.get(), "statusFields");
+                if (cJSON_GetArraySize(values) != cJSON_GetArraySize(fields))
+                    return false;
+                for (auto v = values->child; v; v = v->next) {
+                    auto def = Get(fields, v->string);
+                    if (!def)
+                        return false;
+                    if (cJSON_IsNull(v))
+                        continue;
+                    if (!cJSON_IsArray(v) || cJSON_GetArraySize(v) != 2 ||
+                        !xp_uint(v->child, static_cast<uint64_t>(snapshot->valuedouble)) ||
+                        !ReadingMatches(v->child->next, def))
+                        return false;
+                    // Restore the original device timestamp, never the host receipt time.
+                    cJSON_SetNumberValue(v->child, snapshot->valuedouble - v->child->valuedouble);
+                }
+                projected_ = true;
+                status_ = std::move(result);
+                step_ = Step::Ready;
+                return true;
+            }
             auto conditions = Get(r, "conditions");
-            if (!Matches(r) || !xp_uint(Get(r, "snapshotAtMs"), kTimeMax) ||
-                !Positive(Get(r, "validForMs")) || !cJSON_IsObject(conditions) ||
-                !cJSON_IsObject(Get(r, "values")) || !Strings(Get(r, "faults")))
+            if (!cJSON_IsObject(conditions))
                 return false;
             for (auto c = conditions->child; c; c = c->next)
                 if (!cJSON_IsBool(c))
@@ -355,6 +394,7 @@ bool Discovery::Advance(Object result) {
                     (cJSON_IsTrue(valid) && !xp_uint(Get(v, "sampledAtMs"), kTimeMax)))
                     return false;
             }
+            projected_ = false;
             status_ = std::move(result);
             step_ = Step::Ready;
             return true;
@@ -376,14 +416,21 @@ bool Discovery::Fresh(const cJSON* stamp, const cJSON* limit, uint64_t now) cons
            upper_ + elapsed + drift - sample < limit->valuedouble;
 }
 
-const cJSON* Discovery::Status(uint64_t now) const {
+const cJSON* Discovery::Status(uint64_t now) const { return projected_ ? nullptr : Readings(now); }
+
+const cJSON* Discovery::Readings(uint64_t now) const {
     auto s = status_.get();
     return Published() && Fresh(Get(s, "snapshotAtMs"), Get(s, "validForMs"), now) ? s : nullptr;
 }
 
 const cJSON* Discovery::Reading(const char* name, uint64_t now) const {
-    auto sample = Get(Get(Status(now), "values"), name);
+    auto sample = Get(Get(Readings(now), "values"), name);
     auto def = Get(Get(Capabilities(), "statusFields"), name);
+    if (projected_) {
+        if (!cJSON_IsArray(sample) || !Fresh(sample->child, Get(def, "maxAgeMs"), now))
+            return nullptr;
+        return sample->child->next;
+    }
     auto value = Get(sample, "value");
     if (!cJSON_IsTrue(Get(sample, "valid")) ||
         !Fresh(Get(sample, "sampledAtMs"), Get(def, "maxAgeMs"), now) ||

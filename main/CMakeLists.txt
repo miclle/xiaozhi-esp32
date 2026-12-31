@@ -1318,6 +1318,14 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
                         )
     if(CONFIG_BOARD_TYPE_XATOM_SUPERMINI)
         target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_wifi_set_config")
+        # Explicit opt-in for a separate bench build. Never enable in release artifacts.
+        if(DEFINED ENV{XATOM_BENCH_IPV4})
+            if(NOT "$ENV{XATOM_BENCH_IPV4}" MATCHES "^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$")
+                message(FATAL_ERROR "XATOM_BENCH_IPV4 must be a numeric IPv4 address")
+            endif()
+            set_property(SOURCE "boards/xatom-supermini/peripheral_usb.cc" APPEND PROPERTY
+                         COMPILE_DEFINITIONS XATOM_BENCH_IPV4=\"$ENV{XATOM_BENCH_IPV4}\")
+        endif()
     endif()
     # ESP32-S3 LVGL builtin pool: PSRAM boards allocate it from PSRAM.
     # Boards that set CONFIG_SPIRAM=n must not keep the 1MB chip-default

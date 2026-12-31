@@ -16,6 +16,8 @@ public:
     void Feed(const uint8_t* bytes, size_t length, uint64_t now);
     bool Refresh();
     bool RefreshStatus();
+    // Only the read-only tool view may use the negotiated projection.
+    bool RefreshReadings(bool sync);
     // Readers may use the previous snapshot during refresh, subject to its original deadlines.
     bool Published() const { return status_ != nullptr; }
     uint64_t Connection() const { return connection_; }
@@ -27,7 +29,9 @@ public:
     const cJSON* Info() const { return Published() ? info_.get() : nullptr; }
     const cJSON* Capabilities() const { return Published() ? caps_.get() : nullptr; }
     const cJSON* Faults() const { return Published() ? faults_.get() : nullptr; }
+    // A projection has no ownership, safety or control fields.
     const cJSON* Status(uint64_t now) const;
+    const cJSON* Readings(uint64_t now) const;
     const cJSON* Reading(const char* name, uint64_t now) const;
 
 private:
@@ -45,6 +49,7 @@ private:
 
     xp_decoder decoder_{};
     Step step_ = Step::Off;
+    bool supports_readings_ = false, request_readings_ = false, projected_ = false;
     Object info_, caps_, status_, faults_;
     std::array<std::string, 16> cursors_{};
     unsigned pages_ = 0;

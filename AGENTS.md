@@ -24,6 +24,8 @@ Read the closest existing implementation before adding a new one. Prefer the nar
 
 ## Required Rules
 
+For xtank integration, always call the chassis controller `xtank` and the voice module `xatom` in replies, documentation, test reports, and handoffs. Never refer to them by board number. When distinguishing multiple voice modules, use `xatom 1`, `xatom 2`, and so on. Preserve literal code identifiers, model numbers, and paths.
+
 - Preserve unrelated worktree changes and keep patches focused.
 - A build must export exactly one board factory through `DECLARE_BOARD(...)`.
 - Never alter an existing board's pins to support different hardware. Add a uniquely named board or release variant; board identity affects OTA compatibility.

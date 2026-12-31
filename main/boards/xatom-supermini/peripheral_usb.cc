@@ -16,6 +16,9 @@
 #include "peripheral/readonly_tools.h"
 #include "usb/cdc_acm_host.h"
 #include "usb/usb_helpers.h"
+#ifdef XATOM_BENCH_IPV4
+#include "peripheral_bench.h"
+#endif
 
 namespace {
 using peripheral::Query;
@@ -43,6 +46,14 @@ std::string Read(Query query, const std::string& cursor = {}) {
             return result;
     }
     return R"({"state":"rejected","error":{"code":"UNAVAILABLE"}})";
+}
+
+std::string ToolRead(Query query, const std::string& cursor = {}) {
+    auto result = Read(query, cursor);
+#ifdef XATOM_BENCH_IPV4
+    peripheral_bench::Tool(query, result);
+#endif
+    return result;
 }
 
 void NewDevice(usb_device_handle_t handle) {
@@ -93,11 +104,22 @@ void OnEvent(const cdc_acm_host_dev_event_data_t* event, void*) {
         live = false;
 }
 
-bool Transmit(void* device, const uint8_t* bytes, size_t size) {
+struct Transfer {
+    cdc_acm_dev_hdl_t device;
+    std::unique_lock<std::mutex>& guard;
+};
+
+bool Transmit(void* context, const uint8_t* bytes, size_t size) {
+    // Only this worker mutates the client. Readers can inspect the last snapshot
+    // during USB I/O, subject to the same original timestamps and live flag.
+    auto& transfer = *static_cast<Transfer*>(context);
+    transfer.guard.unlock();
     uint64_t start = Now();
-    bool sent = live && cdc_acm_host_data_tx_blocking(static_cast<cdc_acm_dev_hdl_t>(device), bytes,
-                                                      size, 100) == ESP_OK;
+    bool sent = live && cdc_acm_host_data_tx_blocking(transfer.device, bytes, size, 100) == ESP_OK;
     auto elapsed = Now() - start;
+    if (!sent)
+        live = false;
+    transfer.guard.lock();
     if (elapsed > stats.max_tx_ms)
         stats.max_tx_ms = elapsed;
     return sent;
@@ -116,10 +138,14 @@ void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t con
         client = &core;
     }
     uint64_t sync = Now(), next_stats = 0;
+#ifdef XATOM_BENCH_IPV4
+    ++peripheral_bench::sessions;
+    uint64_t refresh_start = 0;
+#endif
     while (live) {
         Chunk chunk;
         bool got = xQueueReceive(incoming, &chunk, 1) == pdTRUE;
-        std::lock_guard guard(view);
+        std::unique_lock guard(view);
         if (!live)
             break;
         if (got) {
@@ -136,14 +162,22 @@ void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t con
             stats.largest_block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
         }
         if (core.Ready()) {
-            if (now - sync >= 1500) {
-                core.Refresh();
-                sync = now;
-            } else {
-                core.RefreshStatus();
+#ifdef XATOM_BENCH_IPV4
+            // Include periodic time sync and fault reads in the refresh interval.
+            if (refresh_start) {
+                ++peripheral_bench::refreshes;
+                if (now - refresh_start > peripheral_bench::longest_ms)
+                    peripheral_bench::longest_ms = now - refresh_start;
             }
+            refresh_start = now;
+#endif
+            bool resync = now - sync >= 1500;
+            core.RefreshReadings(resync);
+            if (resync)
+                sync = now;
         }
-        core.Poll(now, Transmit, device);
+        Transfer transfer{device, guard};
+        core.Poll(now, Transmit, &transfer);
         if (!core.Connected())
             break;
     }
@@ -234,6 +268,9 @@ void Worker(void*) {
 }  // namespace
 
 void StartPeripheralUsb() {
+#ifdef XATOM_BENCH_IPV4
+    peripheral_bench::Start(Read);
+#endif
     if (xTaskCreate(Worker, "peripheral", 10240, nullptr, 5, nullptr) != pdPASS)
         ESP_LOGE(kTag, "Cannot start peripheral worker");
 }
@@ -243,18 +280,18 @@ void RegisterPeripheralTools() {
     server.AddTool("self.peripheral.get_info",
                    "只读查询当前外设名称、型号、连接和版本。不可用时不要沿用旧答案。",
                    PropertyList::Strict(),
-                   [](const PropertyList&) -> ReturnValue { return Read(Query::Info); });
+                   [](const PropertyList&) -> ReturnValue { return ToolRead(Query::Info); });
     server.AddTool("self.peripheral.get_capabilities",
                    "查询外设支持的读数、单位和本阶段允许的方法。按 nextCursor 翻页。",
                    PropertyList::Strict(
                        {Property("cursor", kPropertyTypeString, std::string()).SetMaxLength(64)}),
                    [](const PropertyList& args) -> ReturnValue {
-                       return Read(Query::Capabilities, args["cursor"].value<std::string>());
+                       return ToolRead(Query::Capabilities, args["cursor"].value<std::string>());
                    });
     server.AddTool("self.peripheral.get_status",
                    "查询当前外设读数、故障和任务。valid 为假、过期或不可用表示未知，不推测。",
                    PropertyList::Strict(),
-                   [](const PropertyList&) -> ReturnValue { return Read(Query::Status); });
+                   [](const PropertyList&) -> ReturnValue { return ToolRead(Query::Status); });
     server.AddTool(
         "self.peripheral.invoke", "单项外设调用。只读阶段禁用，不能执行动作或写入。",
         PropertyList::Strict({Property("method", kPropertyTypeString).SetMaxLength(64),
