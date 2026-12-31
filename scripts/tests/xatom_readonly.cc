@@ -72,14 +72,15 @@ void xQueueOverwrite(int, const T* port) {
     selected = port->interface;
 }
 static int64_t now_us = 0;
-static int frames = 0, deletes = 0;
+static int frames = 0, deletes = 0, resets = 0;
+static std::vector<uint64_t> negotiations;
 static bool full = false;
 int64_t esp_timer_get_time() { return now_us; }
 uint32_t esp_random() { return 11; }
 bool usb_serial_jtag_is_connected() { return true; }
 int pdMS_TO_TICKS(int n) { return n / 10; }
 int xQueueSend(...) { return !full; }
-void xQueueReset(...) {}
+void xQueueReset(...) { ++resets; }
 int xQueueReceive(int, void*, int ticks) {
     now_us += ticks * 10000;
     return 0;
@@ -96,18 +97,22 @@ int cdc_acm_host_set_control_line_state(void*, bool dtr, bool rts) {
     assert(!dtr && !rts);
     return 0;
 }
-static void CheckViewDuringWrite();
+static void CheckViewDuringWrite(const uint8_t*, size_t);
+static void CheckRetry();
 int cdc_acm_host_data_tx_blocking(void*, const uint8_t* data, size_t n, int) {
     assert(n && data[0] == 0x7e && data[n - 1] == 0x7e);
     assert(std::string(reinterpret_cast<const char*>(data), n).find("device.negotiate") !=
            std::string::npos);
-    CheckViewDuringWrite();
-    ++frames;
-    return 0;
+    CheckViewDuringWrite(data, n);
+    // First negotiation times out. A physical write failure must end the retry.
+    return ++frames == 1 ? 0 : -1;
 }
 static void (*on_tick)() = nullptr;
 void vTaskDelay(int ticks) {
-    if (on_tick) {
+    if (ticks == pdMS_TO_TICKS(500)) {
+        CheckRetry();
+        now_us += 500000;
+    } else if (on_tick) {
         assert(ticks == 1);
         now_us += 10000;
         on_tick();
@@ -160,7 +165,20 @@ struct McpServer {
 #define XATOM_BENCH_ACCEPTANCE 1
 #include "peripheral_usb.cc"
 
-static void CheckViewDuringWrite() {
+static void CheckRetry() {
+    std::unique_lock lock(view, std::try_to_lock);
+    assert(lock.owns_lock() && !client && live && frames == 1 && Now() == 1010);
+}
+
+static void CheckViewDuringWrite(const uint8_t* data, size_t n) {
+    xp_decoder decoder{};
+    xp_feed(
+        &decoder, data, n, Now(),
+        [](void*, xp_key key, const uint8_t*, size_t) {
+            assert(key.type == XP_REQUEST && key.id == 1);
+            negotiations.push_back(key.connection);
+        },
+        nullptr);
     std::thread reader([] {
         std::unique_lock lock(view, std::try_to_lock);
         assert(lock.owns_lock());
@@ -304,8 +322,11 @@ int main() {
     assert(!live);
     peripheral::Discovery core(500);
     live = true;
-    Session(nullptr, core, 10);
-    assert(frames == 1 && !core.Connected() && !client);
+    uint64_t connection = 10;
+    Session(nullptr, core, connection);
+    assert((negotiations == std::vector<uint64_t>{11, 12}));
+    assert(connection == 12 && acceptance::lines == 1 && resets == 1 && Now() == 1520);
+    assert(!live && !core.Connected() && !client);
     RegisterPeripheralTools();
     auto& tools = McpServer::GetInstance().tools;
     assert(tools.size() == 6);
@@ -319,5 +340,5 @@ int main() {
         }
     }
     CheckFirstStatus(tools.at("self.peripheral.get_status"));
-    assert(frames == 1);
+    assert(frames == 2);
 }

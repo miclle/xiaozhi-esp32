@@ -182,13 +182,7 @@ bool Transmit(void* context, const uint8_t* bytes, size_t size) {
     return sent;
 }
 
-void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t connection) {
-    // DTR and RTS can drive reset/download on a serial bridge. Never assert either.
-    const cdc_acm_line_coding_t coding = {.dwDTERate = 115200, .bDataBits = 8};
-    if (cdc_acm_host_line_coding_set(device, &coding) != ESP_OK ||
-        cdc_acm_host_set_control_line_state(device, false, false) != ESP_OK ||
-        !core.Start(connection, Now()))
-        return;
+void RunDiscovery(cdc_acm_dev_hdl_t device, peripheral::Discovery& core) {
     {
         std::lock_guard guard(view);
         stats = {};
@@ -197,7 +191,6 @@ void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t con
     }
     uint64_t sync = Now(), next_stats = 0;
 #ifdef XATOM_BENCH_ACCEPTANCE
-    ++acceptance::lines;
     acceptance::SessionProbe probe{sync};
 #endif
 #ifdef XATOM_BENCH_IPV4
@@ -264,6 +257,28 @@ void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t con
     core.Disconnect();
 }
 
+void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t& connection) {
+    // DTR and RTS can drive reset/download on a serial bridge. Never assert either.
+    const cdc_acm_line_coding_t coding = {.dwDTERate = 115200, .bDataBits = 8};
+    if (cdc_acm_host_line_coding_set(device, &coding) != ESP_OK ||
+        cdc_acm_host_set_control_line_state(device, false, false) != ESP_OK)
+        return;
+#ifdef XATOM_BENCH_ACCEPTANCE
+    ++acceptance::lines;
+#endif
+    // A protocol timeout invalidates the snapshot, not the USB port. Only
+    // transport faults or detach require releasing and opening the bridge.
+    while (live && connection != UINT64_MAX && core.Start(++connection, Now())) {
+        RunDiscovery(device, core);
+        if (!live)
+            break;
+        vTaskDelay(pdMS_TO_TICKS(500));
+        // Discard queued bytes from the old session. The new connection ID
+        // also filters late replies arriving after this reset.
+        xQueueReset(incoming);
+    }
+}
+
 void HostEvents(void*) {
     for (;;) {
         uint32_t flags;
@@ -317,7 +332,7 @@ esp_err_t RunHost(peripheral::Discovery& core) {
             live = false;
             continue;
         }
-        Session(device, core, ++connection);
+        Session(device, core, connection);
         live = false;
         cdc_acm_host_close(device);
     }
