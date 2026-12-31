@@ -97,6 +97,13 @@ bool Discovery::Refresh() {
     return true;
 }
 
+bool Discovery::RefreshStatus() {
+    if (!Ready())
+        return false;
+    step_ = Step::Status;
+    return true;
+}
+
 bool Discovery::CheckTime(uint64_t now) {
     if (now < now_ || now > kTimeMax || (link_timeout_ && now - last_ack_ >= link_timeout_) ||
         (pending_ && now - sent_ >= 1000))
@@ -371,7 +378,7 @@ bool Discovery::Fresh(const cJSON* stamp, const cJSON* limit, uint64_t now) cons
 
 const cJSON* Discovery::Status(uint64_t now) const {
     auto s = status_.get();
-    return Ready() && Fresh(Get(s, "snapshotAtMs"), Get(s, "validForMs"), now) ? s : nullptr;
+    return Published() && Fresh(Get(s, "snapshotAtMs"), Get(s, "validForMs"), now) ? s : nullptr;
 }
 
 const cJSON* Discovery::Reading(const char* name, uint64_t now) const {

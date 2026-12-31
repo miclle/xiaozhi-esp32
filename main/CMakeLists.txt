@@ -331,7 +331,8 @@ elseif(CONFIG_BOARD_TYPE_XMINI_C3_4G)
     set(BUILTIN_ICON_FONT font_material_symbols_14_1)
 elseif(CONFIG_BOARD_TYPE_XATOM_SUPERMINI)
     set(BOARD_DIR "xatom-supermini")
-    list(APPEND SOURCES "peripheral/xp_wire.c" "peripheral/xp_json.c" "peripheral/discovery_client.cc")
+    list(APPEND SOURCES "peripheral/xp_wire.c" "peripheral/xp_json.c" "peripheral/discovery_client.cc"
+         "peripheral/readonly_tools.cc")
 elseif(CONFIG_BOARD_TYPE_XMINI_C3)
     set(BOARD_DIR "xmini/c3")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
@@ -1245,9 +1246,6 @@ endif()
 if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s31")
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA xiaozhi-aec)
 endif()
-if(CONFIG_BOARD_TYPE_XATOM_SUPERMINI AND DEFINED ENV{XATOM_DIAG_PEER})
-    list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_http_server)
-endif()
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
                     INCLUDE_DIRS ${INCLUDE_DIRS}
@@ -1320,14 +1318,6 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
                         )
     if(CONFIG_BOARD_TYPE_XATOM_SUPERMINI)
         target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_wifi_set_config")
-        # Bench builds only. Do not cache the operator address in sdkconfig.
-        if(DEFINED ENV{XATOM_DIAG_PEER})
-            if(NOT "$ENV{XATOM_DIAG_PEER}" MATCHES "^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$")
-                message(FATAL_ERROR "XATOM_DIAG_PEER must be an IPv4 address")
-            endif()
-            set_property(SOURCE boards/xatom-supermini/xatom_supermini.cc APPEND PROPERTY
-                         COMPILE_DEFINITIONS XATOM_DIAG_PEER=\"$ENV{XATOM_DIAG_PEER}\")
-        endif()
     endif()
     # ESP32-S3 LVGL builtin pool: PSRAM boards allocate it from PSRAM.
     # Boards that set CONFIG_SPIRAM=n must not keep the 1MB chip-default

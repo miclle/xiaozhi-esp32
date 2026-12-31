@@ -243,6 +243,13 @@ class McpServerTest(unittest.TestCase):
                 auto& server = McpServer::GetInstance();
                 const std::string mode = argc > 2 ? argv[2] : "";
                 PressToTalkMcpTool press_to_talk;
+                if (mode == "strict") {
+                    server.AddTool("test.strict", "Strict string",
+                        PropertyList::Strict({Property("value", kPropertyTypeString)}),
+                        [](const PropertyList& args) -> ReturnValue {
+                            return args["value"].value<std::string>();
+                        });
+                }
                 if (mode != "empty" && mode != "user-only") {
                     press_to_talk.Initialize();
                     server.AddTool("test.error", "Return a tool error",
@@ -452,6 +459,16 @@ class McpServerTest(unittest.TestCase):
         method, tool = self.responses(requests)
         self.assert_error(method, 0, -32601, "Method not implemented: " + name)
         self.assert_error(tool, -1, -32602, "Unknown tool: " + name)
+
+    def test_strict_arguments(self):
+        good = self.call(10, "test.strict", {"value": "a"})
+        extra = self.call(11, "test.strict", {"value": "a", "session": 12})
+        duplicate = json.dumps(good).replace('"value": "a"', '"value":"a","value":"b"')
+        wrong_case = self.call(12, "test.strict", {"Value": "a"})
+        ok, *bad = self.responses([good, extra, duplicate, wrong_case], mode="strict")
+        self.assertIn("result", ok)
+        for response in bad:
+            self.assertEqual(response["error"]["code"], -32602)
 
     def test_missing_argument_keeps_error_code(self):
         response, = self.responses([self.call(7, "self.set_press_to_talk", {})])

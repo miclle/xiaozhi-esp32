@@ -85,7 +85,7 @@ int main() {
     assert(!ParseStatus(frame.c_str(), 0xab, s));
 }
 ''', encoding="utf-8")
-            subprocess.run(cxx + ["-std=c++17", f"-I{ROOT}/main/boards/xatom-supermini",
+            subprocess.run(cxx + ["-std=c++17", f"-I{ROOT}/scripts/tests/fixtures/xatom-legacy",
                                   str(source), *flags, "-o", str(test)], check=True)
             subprocess.run([str(test)], check=True)
 
@@ -96,7 +96,7 @@ int main() {
                 stub.parent.mkdir(exist_ok=True)
                 stub.touch()
             motion = Path(tmp) / "motion"
-            subprocess.run(cxx + ["-std=c++20", f"-I{tmp}", f"-I{ROOT}/main/boards/xatom-supermini",
+            subprocess.run(cxx + ["-std=c++20", f"-I{tmp}", f"-I{ROOT}/scripts/tests/fixtures/xatom-legacy",
                                   str(ROOT / "scripts/tests/xatom_motion.cc"), *flags,
                                   "-o", str(motion)], check=True)
             subprocess.run([str(motion)], timeout=10, check=True)

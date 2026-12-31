@@ -15,11 +15,18 @@ public:
     void Poll(uint64_t now, xp_write write, void* ctx);
     void Feed(const uint8_t* bytes, size_t length, uint64_t now);
     bool Refresh();
+    bool RefreshStatus();
+    // Readers may use the previous snapshot during refresh, subject to its original deadlines.
+    bool Published() const { return status_ != nullptr; }
+    uint64_t Connection() const { return connection_; }
     bool Ready() const { return step_ == Step::Ready; }
     bool Connected() const { return step_ != Step::Off; }
-    const cJSON* Info() const { return Ready() ? info_.get() : nullptr; }
-    const cJSON* Capabilities() const { return Ready() ? caps_.get() : nullptr; }
-    const cJSON* Faults() const { return Ready() ? faults_.get() : nullptr; }
+    bool Alive(uint64_t now) const {
+        return Connected() && now >= now_ && now - last_ack_ < link_timeout_;
+    }
+    const cJSON* Info() const { return Published() ? info_.get() : nullptr; }
+    const cJSON* Capabilities() const { return Published() ? caps_.get() : nullptr; }
+    const cJSON* Faults() const { return Published() ? faults_.get() : nullptr; }
     const cJSON* Status(uint64_t now) const;
     const cJSON* Reading(const char* name, uint64_t now) const;
 

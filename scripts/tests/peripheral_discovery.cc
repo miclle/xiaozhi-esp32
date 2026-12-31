@@ -2,6 +2,7 @@
 #include <cstring>
 #include <vector>
 #include "discovery_client.h"
+#include "readonly_tools.h"
 
 using Bytes = std::vector<uint8_t>;
 using Frames = std::vector<Bytes>;
@@ -178,6 +179,20 @@ static void discovery() {
 }
 
 int main() {
+    using peripheral::RejectCall;
+    auto rejected = [](const std::string& text) {
+        return text.find("INVALID_ARGUMENT") != std::string::npos;
+    };
+    for (auto data :
+         {"[]", "null", "{}", R"([{"method":"motion.x","params":{},"id":1}])",
+          R"([{"method":"device.ping","params":{}}])", R"([{"method":"a","params":{"seq":1}}])"})
+        assert(rejected(RejectCall("", data, true)));
+    for (auto data : {R"({"a":1,"a":2})", R"({"session":1})", "[]", "null", "{} trailing"})
+        assert(rejected(RejectCall("motion.x", data, false)));
+    assert(rejected(RejectCall("control.stop", "{}", false)));
+    assert(RejectCall("motion.x", "{}", false).find("READ_ONLY") != std::string::npos);
+    assert(RejectCall("", R"([{"method":"motion.x","params":{}}])", true).find("READ_ONLY") !=
+           std::string::npos);
     wire();
     discovery();
 }

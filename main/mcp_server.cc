@@ -411,6 +411,10 @@ void McpServer::GetToolsList(const McpRequestContext& context, const std::string
 
 void McpServer::DoToolCall(McpRequestContext context, std::shared_ptr<McpTool> tool,
                            const cJSON* tool_arguments, ResponseSender response_sender) {
+    if (!tool->properties().AcceptsKeys(tool_arguments)) {
+        ReplyError(context, -32602, "Unknown or duplicate argument", response_sender);
+        return;
+    }
     PropertyList arguments = tool->properties();
     for (auto& argument : arguments) {
         bool found = false;

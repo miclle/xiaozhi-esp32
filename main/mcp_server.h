@@ -369,10 +369,33 @@ public:
 class PropertyList {
 private:
     std::vector<Property> properties_;
+    bool strict_ = false;
 
 public:
     PropertyList() = default;
     PropertyList(const std::vector<Property>& properties) : properties_(properties) {}
+    static PropertyList Strict(const std::vector<Property>& properties = {}) {
+        PropertyList list(properties);
+        list.strict_ = true;
+        return list;
+    }
+    bool AcceptsKeys(const cJSON* args) const {
+        if (!strict_ || !args)
+            return true;
+        if (!cJSON_IsObject(args))
+            return false;
+        for (auto item = args->child; item; item = item->next) {
+            if (!item->string || cJSON_GetObjectItemCaseSensitive(args, item->string) != item)
+                return false;
+            bool known = false;
+            for (const auto& p : properties_)
+                if (p.name() == item->string)
+                    known = true;
+            if (!known)
+                return false;
+        }
+        return true;
+    }
     void AddProperty(const Property& property) { properties_.push_back(property); }
 
     const Property& operator[](const std::string& name) const {

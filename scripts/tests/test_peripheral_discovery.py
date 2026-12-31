@@ -34,7 +34,22 @@ class DiscoveryTest(unittest.TestCase):
                                check=True)
                 objects.append(obj)
             test = Path(temp) / "discovery"
-            subprocess.run(cxx + flags + ["-std=c++17", src / "discovery_client.cc",
+            subprocess.run(cxx + flags + ["-std=c++17", src / "discovery_client.cc", src / "readonly_tools.cc",
                                          Path(__file__).with_name("peripheral_discovery.cc"),
                                          *objects, *libs, "-o", test], check=True)
             subprocess.run([test], check=True)
+
+            # Compile the actual board adapter against deterministic USB/RTOS doubles.
+            for header in ("driver/usb_serial_jtag", "esp_log", "esp_timer", "esp_heap_caps",
+                           "esp_random", "freertos/FreeRTOS", "freertos/queue", "freertos/task",
+                           "usb/cdc_acm_host", "usb/usb_helpers", "mcp_server"):
+                stub = Path(temp) / (header + ".h")
+                stub.parent.mkdir(exist_ok=True)
+                stub.touch()
+            board = ROOT / "main/boards/xatom-supermini"
+            adapter = Path(temp) / "adapter"
+            subprocess.run(cxx + flags + ["-std=c++20", f"-I{temp}", f"-I{board}", f"-I{src.parent}",
+                                         src / "discovery_client.cc", src / "readonly_tools.cc",
+                                         Path(__file__).with_name("xatom_readonly.cc"),
+                                         *objects, *libs, "-o", adapter], check=True)
+            subprocess.run([adapter], check=True, timeout=10)
