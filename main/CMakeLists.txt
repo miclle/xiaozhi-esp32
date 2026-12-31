@@ -1325,6 +1325,10 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
             endif()
             set_property(SOURCE "boards/xatom-supermini/peripheral_usb.cc" APPEND PROPERTY
                          COMPILE_DEFINITIONS XATOM_BENCH_IPV4=\"$ENV{XATOM_BENCH_IPV4}\")
+            if("$ENV{XATOM_BENCH_RECONNECT}" STREQUAL "1")
+                set_property(SOURCE "boards/xatom-supermini/peripheral_usb.cc" APPEND PROPERTY
+                             COMPILE_DEFINITIONS XATOM_BENCH_RECONNECT=1)
+            endif()
         endif()
     endif()
     # ESP32-S3 LVGL builtin pool: PSRAM boards allocate it from PSRAM.

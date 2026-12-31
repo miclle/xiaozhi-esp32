@@ -7,6 +7,10 @@
 #include <string>
 
 #include "application.h"
+#ifdef XATOM_BENCH_RECONNECT
+#include "esp_event.h"
+#include "esp_wifi.h"
+#endif
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "lwip/inet.h"
@@ -24,7 +28,56 @@ struct Event {
 inline QueueHandle_t events = nullptr;
 inline Reader read_view = nullptr;
 inline std::atomic<unsigned> lost{0}, sessions{0}, refreshes{0}, longest_ms{0};
+inline std::atomic<unsigned> contended{0}, busy{0}, inactive{0};
 inline uint32_t Millis() { return esp_timer_get_time() / 1000; }
+
+#ifdef XATOM_BENCH_RECONNECT
+// Dedicated test image only. Observe the ordinary station reconnect path.
+// Never disconnect in PC mode, during a conversation, or without a live snapshot.
+inline std::atomic<unsigned> requested{0}, down{0}, up{0}, at_down{0}, at_up{0};
+inline void NetworkEvent(void*, esp_event_base_t base, int32_t id, void*) {
+    if (!requested.load())
+        return;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED && !down.load()) {
+        at_down = refreshes.load();
+        down = Millis();
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP && down.load() && !up.load()) {
+        at_up = refreshes.load();
+        up = Millis();
+    }
+}
+
+inline void Probe(cJSON* result, bool idle_status) {
+    static unsigned count = 0, session = 0;
+    static int rc = -1;
+    if (!requested.load() && idle_status && sessions.load() && refreshes.load() &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(result, "readOnly")) &&
+        cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(result, "values"))) {
+        if (session != sessions.load()) {
+            session = sessions.load();
+            count = 0;
+        }
+        if (++count == 64) {
+            if (esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, NetworkEvent,
+                                           nullptr) == ESP_OK &&
+                esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, NetworkEvent, nullptr) ==
+                    ESP_OK) {
+                requested = Millis();
+                rc = esp_wifi_disconnect();
+            }
+        }
+    }
+    auto* probe = cJSON_AddObjectToObject(result, "networkProbe");
+    if (!probe)
+        return;
+    cJSON_AddNumberToObject(probe, "requested", requested.load());
+    cJSON_AddNumberToObject(probe, "rc", rc);
+    cJSON_AddNumberToObject(probe, "down", down.load());
+    cJSON_AddNumberToObject(probe, "up", up.load());
+    cJSON_AddNumberToObject(probe, "atDown", at_down.load());
+    cJSON_AddNumberToObject(probe, "atUp", at_up.load());
+}
+#endif
 
 inline void Tool(Query query, const std::string& result) {
     if (!events || Millis() >= 30 * 60 * 1000)
@@ -76,6 +129,9 @@ inline void Run(void*) {
             ++lost;
             continue;
         }
+#ifdef XATOM_BENCH_RECONNECT
+        Probe(obj.get(), !tool && q == Query::Status && state == kDeviceStateIdle);
+#endif
         cJSON_DeleteItemFromObjectCaseSensitive(obj.get(), "deviceId");
         cJSON_DeleteItemFromObjectCaseSensitive(obj.get(), "nextCursor");
         std::unique_ptr<char, decltype(&cJSON_free)> json(cJSON_PrintUnformatted(obj.get()),
@@ -87,13 +143,14 @@ inline void Run(void*) {
         char line[1400];
         const int n = snprintf(
             line, sizeof(line),
-            R"({"bench":1,"boot":%u,"seq":%u,"ms":%u,"source":"%s","query":"%s","state":"%s","sessions":%u,"refreshes":%u,"maxRefreshMs":%u,"lost":%u,"result":%s})",
+            R"({"bench":1,"boot":%u,"seq":%u,"ms":%u,"source":"%s","query":"%s","state":"%s","sessions":%u,"refreshes":%u,"maxRefreshMs":%u,"lost":%u,"contended":%u,"busy":%u,"inactive":%u,"result":%s})",
             boot, ++seq, static_cast<unsigned>(at), tool ? "tool" : "sample",
             q == Query::Info           ? "info"
             : q == Query::Capabilities ? "capabilities"
                                        : "status",
             DeviceStateMachine::GetStateName(state), sessions.load(), refreshes.load(),
-            longest_ms.load(), lost.load(), json.get());
+            longest_ms.load(), lost.load(), contended.load(), busy.load(), inactive.load(),
+            json.get());
         if (n <= 0 || static_cast<size_t>(n) >= sizeof(line) ||
             sendto(fd, line, n, MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&dest), sizeof(dest)) !=
                 n)

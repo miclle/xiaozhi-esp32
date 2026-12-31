@@ -34,17 +34,38 @@ struct Port {
 QueueHandle_t ports, incoming;
 std::atomic<bool> live{false};
 std::mutex view;
+std::atomic<unsigned> generation{0};
 peripheral::LinkStats stats{};            // Sampled on the worker, copied under view.
 peripheral::Discovery* client = nullptr;  // Owned by the worker, protected by view.
 uint64_t Now() { return esp_timer_get_time() / 1000; }
 
 std::string Read(Query query, const std::string& cursor = {}) {
+    // Wait only for a local publication, never for USB, discovery or a new
+    // sample. A delayed call must not follow a replacement peripheral.
+    const unsigned expected = generation.load();
     std::unique_lock guard(view, std::try_to_lock);
-    if (guard && client && live) {
+    if (!guard && live) {
+#ifdef XATOM_BENCH_IPV4
+        ++peripheral_bench::contended;
+#endif
+        for (int attempt = 0; attempt < 2 && live && generation == expected; ++attempt) {
+            vTaskDelay(1);
+            if (guard.try_lock())
+                break;
+        }
+    }
+    if (guard && client && live && generation == expected) {
+        // Include time spent acquiring the lock in all freshness checks.
         auto result = peripheral::Describe(*client, query, Now(), cursor, &stats);
         if (live)
             return result;
     }
+#ifdef XATOM_BENCH_IPV4
+    if (!guard && live && generation == expected)
+        ++peripheral_bench::busy;
+    else
+        ++peripheral_bench::inactive;
+#endif
     return R"({"state":"rejected","error":{"code":"UNAVAILABLE"}})";
 }
 
@@ -135,6 +156,7 @@ void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t con
     {
         std::lock_guard guard(view);
         stats = {};
+        ++generation;
         client = &core;
     }
     uint64_t sync = Now(), next_stats = 0;

@@ -1,5 +1,6 @@
 // Drive the board's real callbacks with host doubles. The host USB installer
 // must never run when the PC boot check succeeds.
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
@@ -104,7 +105,14 @@ int cdc_acm_host_data_tx_blocking(void*, const uint8_t* data, size_t n, int) {
     ++frames;
     return 0;
 }
-void vTaskDelay(int) {}
+static void (*on_tick)() = nullptr;
+void vTaskDelay(int ticks) {
+    if (on_tick) {
+        assert(ticks == 1);
+        now_us += 10000;
+        on_tick();
+    }
+}
 int usb_host_lib_handle_events(...) { abort(); }
 int usb_host_install(...) { abort(); }
 int cdc_acm_host_install(...) { abort(); }
@@ -149,6 +157,82 @@ static void CheckViewDuringWrite() {
         assert(lock.owns_lock());
     });
     reader.join();
+}
+
+// Prime the real discovery client, then race the first registered status
+// callback with publication. No USB request may be sent by a reader.
+static void CheckFirstStatus(McpServer::Fn status) {
+    peripheral::Discovery core(0);
+    now_us = 0;
+    assert(core.Start(12, 0));
+    uint32_t id = 0;
+    auto reply = [&](std::string data) {
+        core.Poll(0, [](void*, const uint8_t*, size_t) { return true; }, nullptr);
+        auto json = R"({"state":"completed","result":)" + data + "}";
+        assert(xp_send(
+            {12, ++id, XP_REPLY}, json.data(), json.size(),
+            [](void* ctx, const uint8_t* bytes, size_t size) {
+                static_cast<peripheral::Discovery*>(ctx)->Feed(bytes, size, 0);
+                return true;
+            },
+            &core));
+    };
+    reply(R"({"protocolVersion":1,"pingIntervalMs":300,"linkTimeoutMs":1500})");
+    reply(
+        R"({"protocolVersion":1,"bootId":1,"capRevision":1,"name":"test","deviceId":"1","model":"m","firmwareVersion":"v"})");
+    reply(
+        R"({"bootId":1,"capRevision":1,"data":{"methods":{},"statusFields":{"stopped":{"type":"boolean","maxAgeMs":150}}},"nextCursor":null})");
+    reply(R"({"receivedAtMs":1000,"sentAtMs":1000})");
+    reply(R"({"faults":[],"lastCode":null,"lastAtMs":null})");
+    reply(
+        R"({"bootId":1,"capRevision":1,"snapshotAtMs":1000,"validForMs":150,"conditions":{},"faults":[],"values":{"stopped":{"valid":true,"value":true,"sampledAtMs":1000}}})");
+    assert(core.Ready());
+    client = &core;
+    live = true;
+    static std::atomic<bool> release, held;
+    auto contend = [&](void (*tick)()) {
+        release = held = false;
+        on_tick = tick;
+        std::thread publisher([] {
+            std::unique_lock guard(view);
+            held = true;
+            while (!release)
+                std::this_thread::yield();
+            guard.unlock();
+            held = false;
+        });
+        while (!held)
+            std::this_thread::yield();
+        auto result = status({});
+        release = true;
+        publisher.join();
+        on_tick = nullptr;
+        return result;
+    };
+    auto publish = [] {
+        release = true;
+        while (held)
+            std::this_thread::yield();
+    };
+    assert(contend(publish).find("\"valid\":true") != std::string::npos);
+    assert(now_us == 10000);
+    assert(contend([] {}).find("UNAVAILABLE") != std::string::npos);
+    assert(now_us == 30000);
+    assert(contend([] { live = false; }).find("UNAVAILABLE") != std::string::npos);
+    assert(now_us == 40000);
+    live = true;
+    assert(contend([] {
+               ++generation;
+               release = true;
+               while (held)
+                   std::this_thread::yield();
+           }).find("UNAVAILABLE") != std::string::npos);
+    assert(now_us == 50000);
+    now_us = 140000;
+    assert(contend(publish).find("STALE_STATUS") != std::string::npos);
+    assert(now_us == 150000);
+    client = nullptr;
+    live = false;
 }
 
 int main() {
@@ -196,5 +280,6 @@ int main() {
             assert(result.find("\"stopped\":null") != std::string::npos);
         }
     }
+    CheckFirstStatus(tools.at("self.peripheral.get_status"));
     assert(frames == 1);
 }
