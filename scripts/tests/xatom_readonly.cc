@@ -128,16 +128,23 @@ void vQueueDelete(...) {}
 using ReturnValue = std::string;
 constexpr int kPropertyTypeString = 1;
 struct Property {
-    Property(const char*, int, std::string = {}) {}
+    std::string key, data;
+    Property(const char* name, int, std::string v = {}) : key(name), data(v) {}
     Property& SetMaxLength(unsigned) { return *this; }
     template <class T>
     T value() const {
-        return {};
+        return data;
     }
 };
 struct PropertyList {
-    static PropertyList Strict(std::vector<Property> = {}) { return {}; }
-    Property operator[](const char* name) const { return {name, 1}; }
+    std::vector<Property> args;
+    static PropertyList Strict(std::vector<Property> values = {}) { return {values}; }
+    Property operator[](const char* name) const {
+        for (const auto& arg : args)
+            if (arg.key == name)
+                return arg;
+        return {name, 1};
+    }
 };
 struct McpServer {
     using Fn = ReturnValue (*)(const PropertyList&);
@@ -149,6 +156,8 @@ struct McpServer {
     void AddTool(std::string name, const char*, PropertyList, Fn fn) { tools.emplace(name, fn); }
 };
 
+#include "peripheral_acceptance.h"
+#define XATOM_BENCH_ACCEPTANCE 1
 #include "peripheral_usb.cc"
 
 static void CheckViewDuringWrite() {
@@ -166,16 +175,19 @@ static void CheckFirstStatus(McpServer::Fn status) {
     now_us = 0;
     assert(core.Start(12, 0));
     uint32_t id = 0;
+    uint64_t clock_ms = 0;
     auto reply = [&](std::string data) {
-        core.Poll(0, [](void*, const uint8_t*, size_t) { return true; }, nullptr);
+        core.Poll(clock_ms, [](void*, const uint8_t*, size_t) { return true; }, nullptr);
+        const auto timing = core.RequestTiming();
         auto json = R"({"state":"completed","result":)" + data + "}";
         assert(xp_send(
             {12, ++id, XP_REPLY}, json.data(), json.size(),
             [](void* ctx, const uint8_t* bytes, size_t size) {
-                static_cast<peripheral::Discovery*>(ctx)->Feed(bytes, size, 0);
+                static_cast<peripheral::Discovery*>(ctx)->Feed(bytes, size, now_us / 1000);
                 return true;
             },
             &core));
+        acceptance::Received(timing, core, now_us / 1000);
     };
     reply(R"({"protocolVersion":1,"pingIntervalMs":300,"linkTimeoutMs":1500})");
     reply(
@@ -233,6 +245,32 @@ static void CheckFirstStatus(McpServer::Fn status) {
     assert(now_us == 150000);
     client = nullptr;
     live = false;
+    CheckRejections();
+    assert(acceptance::checks == 7 && acceptance::check_frames == 0);
+    assert(acceptance::full.count == 1 && acceptance::all.count == 6);
+    acceptance::SessionProbe first{0}, second{1};
+    assert(!first.Hold(core, 1) && !second.Hold(core, 2));
+    for (clock_ms = 300; clock_ms <= 3600; clock_ms += 300) {
+        now_us = (clock_ms + 12) * 1000;
+        reply(R"({"bootId":1,"capRevision":1})");
+    }
+    assert(acceptance::ping.count == 12 && acceptance::ping.maximum == 12);
+    clock_ms = 3613;
+    now_us = 3638000;
+    assert(core.RefreshStatus());
+    reply(
+        R"({"bootId":1,"capRevision":1,"snapshotAtMs":4613,"validForMs":150,"conditions":{},"faults":[],"values":{"stopped":{"valid":true,"value":true,"sampledAtMs":4613}}})");
+    assert(acceptance::full.maximum == 25);
+    assert(second.Hold(core, 3638) && !acceptance::stale);
+    assert(second.Hold(core, 3800) && acceptance::stale == 3800);
+    assert(second.Hold(core, 5111) && !second.Hold(core, 5112));
+    core.Poll(5112, [](void*, const uint8_t*, size_t) -> bool { abort(); }, nullptr);
+    assert(!core.Connected() && !core.Readings(5112));
+    second.End(false, 5112);
+    assert(acceptance::ack == 3612 && acceptance::expired == 5112);
+    char details[512];
+    acceptance::Details(details, sizeof(details));
+    assert(std::string(details).find(R"("checks":7)") != std::string::npos);
 }
 
 int main() {

@@ -7,6 +7,9 @@
 #include <string>
 
 #include "application.h"
+#ifdef XATOM_BENCH_ACCEPTANCE
+#include "peripheral_acceptance.h"
+#endif
 #ifdef XATOM_BENCH_RECONNECT
 #include "esp_event.h"
 #include "esp_wifi.h"
@@ -140,16 +143,22 @@ inline void Run(void*) {
             ++lost;
             continue;
         }
+        const char* extra = "";
+#ifdef XATOM_BENCH_ACCEPTANCE
+        static char details[512];  // Only this telemetry task formats reports.
+        acceptance::Details(details, sizeof(details));
+        extra = details;
+#endif
         char line[1400];
         const int n = snprintf(
             line, sizeof(line),
-            R"({"bench":1,"boot":%u,"seq":%u,"ms":%u,"source":"%s","query":"%s","state":"%s","sessions":%u,"refreshes":%u,"maxRefreshMs":%u,"lost":%u,"contended":%u,"busy":%u,"inactive":%u,"result":%s})",
+            R"({"bench":1,"boot":%u,"seq":%u,"ms":%u,"source":"%s","query":"%s","state":"%s","sessions":%u,"refreshes":%u,"maxRefreshMs":%u,"lost":%u,"contended":%u,"busy":%u,"inactive":%u,%s"result":%s})",
             boot, ++seq, static_cast<unsigned>(at), tool ? "tool" : "sample",
             q == Query::Info           ? "info"
             : q == Query::Capabilities ? "capabilities"
                                        : "status",
             DeviceStateMachine::GetStateName(state), sessions.load(), refreshes.load(),
-            longest_ms.load(), lost.load(), contended.load(), busy.load(), inactive.load(),
+            longest_ms.load(), lost.load(), contended.load(), busy.load(), inactive.load(), extra,
             json.get());
         if (n <= 0 || static_cast<size_t>(n) >= sizeof(line) ||
             sendto(fd, line, n, MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&dest), sizeof(dest)) !=

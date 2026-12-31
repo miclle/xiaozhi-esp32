@@ -26,6 +26,15 @@ public:
     bool Alive(uint64_t now) const {
         return Connected() && now >= now_ && now - last_ack_ < link_timeout_;
     }
+    // Read under the same lock as Feed. No connection identifiers or payloads.
+    struct Timing {
+        bool pending, ping, status, compact;
+        uint64_t sent, ping_sent, last_ack;
+    };
+    Timing RequestTiming() const {
+        return {pending_ != 0, ping_id_ != 0, step_ == Step::Status, request_readings_, sent_,
+                last_ping_,    last_ack_};
+    }
     const cJSON* Info() const { return Published() ? info_.get() : nullptr; }
     const cJSON* Capabilities() const { return Published() ? caps_.get() : nullptr; }
     const cJSON* Faults() const { return Published() ? faults_.get() : nullptr; }

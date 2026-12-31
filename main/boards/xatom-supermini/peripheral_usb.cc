@@ -77,6 +77,39 @@ std::string ToolRead(Query query, const std::string& cursor = {}) {
     return result;
 }
 
+std::string RejectInvoke(const PropertyList& args) {
+    return peripheral::RejectCall(args["method"].value<std::string>(),
+                                  args["params_json"].value<std::string>(), false);
+}
+std::string RejectSequence(const PropertyList& args) {
+    return peripheral::RejectCall("", args["steps_json"].value<std::string>(), true);
+}
+std::string RejectStop() {
+    return R"({"state":"rejected","error":{"code":"READ_ONLY"},"localTask":null,"stopSent":false,"stopped":null})";
+}
+
+#ifdef XATOM_BENCH_ACCEPTANCE
+void CheckRejections() {
+    // Run only the local read-only handlers, never dispatch a method to a device.
+    const auto before = acceptance::sent.load();
+    const char* denied = R"({"state":"rejected","error":{"code":"READ_ONLY"}})";
+    unsigned mask = 0;
+    if (RejectInvoke(PropertyList::Strict(
+            {Property("method", kPropertyTypeString, std::string("bench.probe")),
+             Property("params_json", kPropertyTypeString, std::string("{}"))})) == denied)
+        mask |= 1;
+    if (RejectSequence(PropertyList::Strict(
+            {Property("steps_json", kPropertyTypeString,
+                      std::string(R"([{"method":"bench.probe","params":{}}])"))})) == denied)
+        mask |= 2;
+    if (RejectStop() ==
+        R"({"state":"rejected","error":{"code":"READ_ONLY"},"localTask":null,"stopSent":false,"stopped":null})")
+        mask |= 4;
+    acceptance::check_frames += acceptance::sent.load() - before;
+    acceptance::checks = mask;
+}
+#endif
+
 void NewDevice(usb_device_handle_t handle) {
     const usb_device_desc_t* desc = nullptr;
     const usb_config_desc_t* config = nullptr;
@@ -136,6 +169,9 @@ bool Transmit(void* context, const uint8_t* bytes, size_t size) {
     auto& transfer = *static_cast<Transfer*>(context);
     transfer.guard.unlock();
     uint64_t start = Now();
+#ifdef XATOM_BENCH_ACCEPTANCE
+    ++acceptance::sent;
+#endif
     bool sent = live && cdc_acm_host_data_tx_blocking(transfer.device, bytes, size, 100) == ESP_OK;
     auto elapsed = Now() - start;
     if (!sent)
@@ -160,6 +196,10 @@ void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t con
         client = &core;
     }
     uint64_t sync = Now(), next_stats = 0;
+#ifdef XATOM_BENCH_ACCEPTANCE
+    ++acceptance::lines;
+    acceptance::SessionProbe probe{sync};
+#endif
 #ifdef XATOM_BENCH_IPV4
     ++peripheral_bench::sessions;
     uint64_t refresh_start = 0;
@@ -174,7 +214,14 @@ void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t con
             unsigned peak = uxQueueMessagesWaiting(incoming) + 1;
             if (peak > stats.rx_peak)
                 stats.rx_peak = peak;
-            core.Feed(chunk.bytes, chunk.used, Now());
+            auto received = Now();
+#ifdef XATOM_BENCH_ACCEPTANCE
+            const auto before = core.RequestTiming();
+#endif
+            core.Feed(chunk.bytes, chunk.used, received);
+#ifdef XATOM_BENCH_ACCEPTANCE
+            acceptance::Received(before, core, received);
+#endif
         }
         auto now = Now();
         if (now >= next_stats) {
@@ -183,6 +230,12 @@ void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t con
             stats.min_heap = heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT);
             stats.largest_block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
         }
+#ifdef XATOM_BENCH_ACCEPTANCE
+        if (core.Ready() && !probe.ready)
+            CheckRejections();
+        if (probe.Hold(core, now))
+            continue;
+#endif
         if (core.Ready()) {
 #ifdef XATOM_BENCH_IPV4
             // Include periodic time sync and fault reads in the refresh interval.
@@ -204,6 +257,9 @@ void Session(cdc_acm_dev_hdl_t device, peripheral::Discovery& core, uint64_t con
             break;
     }
     std::lock_guard guard(view);
+#ifdef XATOM_BENCH_ACCEPTANCE
+    probe.End(!live || core.Connected(), Now());
+#endif
     client = nullptr;
     core.Disconnect();
 }
@@ -318,20 +374,12 @@ void RegisterPeripheralTools() {
         "self.peripheral.invoke", "单项外设调用。只读阶段禁用，不能执行动作或写入。",
         PropertyList::Strict({Property("method", kPropertyTypeString).SetMaxLength(64),
                               Property("params_json", kPropertyTypeString).SetMaxLength(2048)}),
-        [](const PropertyList& args) -> ReturnValue {
-            return peripheral::RejectCall(args["method"].value<std::string>(),
-                                          args["params_json"].value<std::string>(), false);
-        });
+        [](const PropertyList& args) -> ReturnValue { return RejectInvoke(args); });
     server.AddTool(
         "self.peripheral.execute_sequence", "多步外设任务。只读阶段禁用，不排队或重试。",
         PropertyList::Strict({Property("steps_json", kPropertyTypeString).SetMaxLength(2048)}),
-        [](const PropertyList& args) -> ReturnValue {
-            return peripheral::RejectCall("", args["steps_json"].value<std::string>(), true);
-        });
+        [](const PropertyList& args) -> ReturnValue { return RejectSequence(args); });
     server.AddTool(
         "self.peripheral.stop", "停止本机任务。只读阶段没有外设控制权，无法向外设停车或确认停稳。",
-        PropertyList::Strict(), [](const PropertyList&) -> ReturnValue {
-            return std::string(
-                R"({"state":"rejected","error":{"code":"READ_ONLY"},"localTask":null,"stopSent":false,"stopped":null})");
-        });
+        PropertyList::Strict(), [](const PropertyList&) -> ReturnValue { return RejectStop(); });
 }
