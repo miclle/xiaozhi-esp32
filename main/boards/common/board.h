@@ -81,6 +81,10 @@ public:
     virtual Camera* GetCamera();
     virtual NetworkInterface* GetNetwork() = 0;
     virtual void StartNetwork() = 0;
+    // Optional board-local voice controls. Callbacks run on audio/network tasks.
+    virtual void OnVoiceChannel(bool open) {}
+    virtual void OnVoiceActivity(bool speaking) {}
+    virtual void OnVoiceTranscript(const char* text) {}
     virtual void SetNetworkEventCallback(NetworkEventCallback callback) { (void)callback; }
     virtual const char* GetNetworkStateIcon() = 0;
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging);

@@ -109,6 +109,8 @@ class StartupAssetsTests(unittest.TestCase):
                 static Board& GetInstance() { static Board board; return board; }
                 Display* GetDisplay() { return &display_; }
                 int GetAudioCodec() { return 0; }
+                void OnVoiceActivity(bool) {}
+                void OnVoiceChannel(bool) {}
                 void SetPowerSaveLevel(PowerSaveLevel) {}
                 void SetNetworkEventCallback(decltype(callback_) callback) {
                     callback_ = callback;

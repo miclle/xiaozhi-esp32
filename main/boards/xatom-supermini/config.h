@@ -1,0 +1,11 @@
+#pragma once
+
+#include <driver/gpio.h>
+
+#define AUDIO_SAMPLE_RATE 16000
+#define AUDIO_I2S_GPIO_BCLK GPIO_NUM_5
+#define AUDIO_I2S_GPIO_WS GPIO_NUM_6
+#define AUDIO_I2S_GPIO_DIN GPIO_NUM_2
+#define AUDIO_I2S_GPIO_DOUT GPIO_NUM_4
+#define LID_BUTTON_GPIO GPIO_NUM_7
+#define BOOT_BUTTON_GPIO GPIO_NUM_0

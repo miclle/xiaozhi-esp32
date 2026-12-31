@@ -329,6 +329,9 @@ elseif(CONFIG_BOARD_TYPE_XMINI_C3_4G)
     set(BOARD_DIR "xmini/c3-4g")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
     set(BUILTIN_ICON_FONT font_material_symbols_14_1)
+elseif(CONFIG_BOARD_TYPE_XATOM_SUPERMINI)
+    set(BOARD_DIR "xatom-supermini")
+    list(APPEND SOURCES "peripheral/xp_wire.c" "peripheral/xp_json.c" "peripheral/discovery_client.cc")
 elseif(CONFIG_BOARD_TYPE_XMINI_C3)
     set(BOARD_DIR "xmini/c3")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
@@ -1178,9 +1181,12 @@ endif()
 
 # Include EspVideo if target is ESP32S3 or ESP32P4
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4)
-    list(APPEND SOURCES "boards/common/esp_video.cc"
-                        "boards/common/rndis_board.cc"
-                        )
+    list(APPEND SOURCES "boards/common/esp_video.cc")
+    # XAtom uses Wi-Fi. RNDIS pulls in a second CDC descriptor parser
+    # that conflicts with the USB host serial driver on this board.
+    if(NOT CONFIG_BOARD_TYPE_XATOM_SUPERMINI)
+        list(APPEND SOURCES "boards/common/rndis_board.cc")
+    endif()
 endif()
 
 # Include EspVideo if target is ESP32S31
@@ -1238,6 +1244,9 @@ if(IDF_TARGET STREQUAL "esp32s3")
 endif()
 if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32p4" OR IDF_TARGET STREQUAL "esp32s31")
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA xiaozhi-aec)
+endif()
+if(CONFIG_BOARD_TYPE_XATOM_SUPERMINI AND DEFINED ENV{XATOM_DIAG_PEER})
+    list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_http_server)
 endif()
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
@@ -1309,6 +1318,17 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
                         PRIVATE BUILTIN_TEXT_FONT=${BUILTIN_TEXT_FONT} BUILTIN_ICON_FONT=${BUILTIN_ICON_FONT}
                         PRIVATE TEXT_FONT_SIZE=${TEXT_FONT_SIZE} TEXT_FONT_BPP=${TEXT_FONT_BPP}
                         )
+    if(CONFIG_BOARD_TYPE_XATOM_SUPERMINI)
+        target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_wifi_set_config")
+        # Bench builds only. Do not cache the operator address in sdkconfig.
+        if(DEFINED ENV{XATOM_DIAG_PEER})
+            if(NOT "$ENV{XATOM_DIAG_PEER}" MATCHES "^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$")
+                message(FATAL_ERROR "XATOM_DIAG_PEER must be an IPv4 address")
+            endif()
+            set_property(SOURCE boards/xatom-supermini/xatom_supermini.cc APPEND PROPERTY
+                         COMPILE_DEFINITIONS XATOM_DIAG_PEER=\"$ENV{XATOM_DIAG_PEER}\")
+        endif()
+    endif()
     # ESP32-S3 LVGL builtin pool: PSRAM boards allocate it from PSRAM.
     # Boards that set CONFIG_SPIRAM=n must not keep the 1MB chip-default
     # pool as a .dram0.bss array (build.py also switches those variants

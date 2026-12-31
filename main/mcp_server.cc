@@ -6,6 +6,7 @@
 #include "mcp_server.h"
 #include <esp_app_desc.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -159,6 +160,7 @@ void McpServer::ParseCapabilities(const cJSON* capabilities) {
 
 void McpServer::ParseMessage(const cJSON* json, ResponseSender response_sender) {
     McpRequestContext context;
+    context.received_us = esp_timer_get_time();
     auto id = cJSON_GetObjectItemCaseSensitive(json, "id");
     if (cJSON_IsString(id)) {
         context.id_json = JsonString(id->valuestring);

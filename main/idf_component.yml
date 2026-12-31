@@ -164,6 +164,11 @@ dependencies:
     - if: idf_version < 6.0.0
 
   espressif/esp_lcd_touch_st7123: ^1.0.2
+  # XAtom Super Mini uses the WCH serial bridge on the ESP32-S3 host.
+  espressif/usb_host_cdc_acm:
+    version: "2.4.1"
+    rules:
+    - if: target == esp32s3
   espressif/iot_usbh_rndis:
     version: ^0.3.1
     rules:

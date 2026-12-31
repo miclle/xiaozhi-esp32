@@ -85,6 +85,7 @@ class McpServerTest(unittest.TestCase):
                 using esp_err_t = int;
                 constexpr esp_err_t ESP_OK = 0, ESP_ERR_INVALID_ARG = 1, ESP_ERR_NVS_NOT_FOUND = 2;
             ''',
+            "esp_timer.h": "#pragma once\ninline long long esp_timer_get_time() { return 42; }\n",
             "esp_log.h": "\n".join(
                 f"#define ESP_LOG{level}(...) ((void)0)" for level in "EWID"
             ),
@@ -277,6 +278,7 @@ class McpServerTest(unittest.TestCase):
                     server.AddTool("self.camera.take_photo", "Take photo",
                         PropertyList({Property("question", kPropertyTypeString)}),
                         [](const PropertyList& args, const McpRequestContext& context) -> ToolResult {
+                            if (context.received_us != 42) std::abort();
                             auto camera = Board::GetInstance().GetCamera();
                             camera->Capture();
                             auto question = args["question"].value<std::string>();

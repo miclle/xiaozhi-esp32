@@ -2,6 +2,7 @@
 #define MCP_SERVER_H
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <expected>
@@ -69,6 +70,7 @@ struct McpRequestContext {
         std::string token;
     };
     std::string id_json;
+    int64_t received_us = 0;  // Local monotonic time, before main-loop dispatch.
     bool modern = false;
     std::optional<VisionConfig> vision;
 };

@@ -124,6 +124,7 @@ void Application::Initialize() {
         Schedule([this, name]() { HandleVoiceCommand(name); });
     };
     callbacks.on_vad_change = [this](bool speaking) {
+        Board::GetInstance().OnVoiceActivity(speaking);
         xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
     };
     callbacks.on_playback_drained = [this]() {
@@ -172,6 +173,10 @@ void Application::Initialize() {
     board.SetNetworkEventCallback([this](NetworkEvent event, const std::string& data) {
         auto display = Board::GetInstance().GetDisplay();
 
+        if (event == NetworkEvent::Disconnected || event == NetworkEvent::Scanning ||
+            event == NetworkEvent::WifiConfigModeEnter) {
+            Board::GetInstance().OnVoiceChannel(false);
+        }
         switch (event) {
             case NetworkEvent::Scanning:
                 display->ShowNotification(Lang::Strings::SCANNING_WIFI, 30000);
@@ -627,6 +632,7 @@ void Application::InitializeProtocol() {
     protocol_->OnConnected([this]() { DismissAlert(); });
 
     protocol_->OnNetworkError([this](const std::string& message) {
+        Board::GetInstance().OnVoiceChannel(false);
         last_error_message_ = message;
         xEventGroupSetBits(event_group_, MAIN_EVENT_ERROR);
     });
@@ -651,6 +657,7 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnAudioChannelOpened([this, codec, &board]() {
+        board.OnVoiceChannel(true);
         board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
         if (protocol_->server_sample_rate() != codec->output_sample_rate()) {
             ESP_LOGW(TAG,
@@ -661,6 +668,7 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnAudioChannelClosed([this, &board]() {
+        board.OnVoiceChannel(false);
         CancelTts();
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
@@ -798,6 +806,7 @@ void Application::InitializeProtocol() {
                 if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
                     glyphs.clear();
                 }
+                Board::GetInstance().OnVoiceTranscript(text->valuestring);
                 ESP_LOGI(TAG, ">> %s", text->valuestring);
                 Schedule([display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {
