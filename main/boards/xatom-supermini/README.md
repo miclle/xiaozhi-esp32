@@ -14,6 +14,18 @@
 python3 -B -m unittest -v scripts.tests.test_peripheral_discovery scripts.tests.test_xatom_status
 ```
 
+## 通用外设协议第三阶段离线测试
+
+[控制客户端](../../peripheral/control_client.cc)只由电脑端测试编译。它按连接、任务和会话关联输入与回执，启动回执丢失时最多按原操作编号查询一次。当前板型的固件仍只开放查询，语音停车工具不会向外设发送停车请求。
+
+使用 [xtank 仓库](https://github.com/miclle/goplus-xtank) 的 `main` 分支和本仓库的 `xatom` 分支。进入 **xtank 仓库根目录**，将本仓库根目录作为参数传入。下面假设两个仓库在同一目录下，小智仓库名为 `xiaozhi-esp32`。
+
+```sh
+sh firmware/chassis-controller/tests/run-control.sh ../xiaozhi-esp32
+```
+
+电脑需支持 C11、C++17、地址和未定义行为检查。脚本直接连接两个状态机，无需安装乐鑫开发框架或连接设备。首轮 12 组用例包括 349、350、351 毫秒边界。通过仅说明模拟目标和授权符合断言，控制帧传输和实板输出仍待验证。
+
 ## 接线
 
 | ESP32-S3 | 连接 |
